@@ -116,7 +116,7 @@ fn max_message_kb(arg: &str) -> usize {
 use once_cell::sync::Lazy;
 use tokio::sync::Mutex as TokioMutex; // differentiate if needed
 #[path = "diy/mod.rs"] // DIY 定制改动集中在 src/diy（本文件子模块）/ customisations live in src/diy (child module)
-mod diy;
+mod diy; // DIY 同上 / same
 #[derive(Clone)]
 struct PunchReqEntry { tm: Instant, from_ip: String, to_ip: String, to_id: String }
 static PUNCH_REQS: Lazy<TokioMutex<VecDeque<PunchReqEntry>>> = Lazy::new(|| TokioMutex::new(VecDeque::new()));
@@ -532,8 +532,8 @@ impl RendezvousServer {
                 }
                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
                     allow_err!(self.diy_udp_hole_sent(phs, addr).await); // DIY UDP 打洞回执 / UDP punch receipt
-                }
-                Some(rendezvous_message::Union::TestNatRequest(_)) => {
+                } // DIY
+                Some(rendezvous_message::Union::TestNatRequest(_)) => { // DIY UDP NAT 测试分支 / UDP NAT test branch
                     socket.send(&diy::test_nat_response(addr), addr).await? // DIY UDP NAT 测试 / UDP NAT test
                 }
                 Some(rendezvous_message::Union::LocalAddr(la)) => {
