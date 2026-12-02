@@ -1,11 +1,15 @@
-// hbbs 定制改动集中在本目录：UDP 打洞（NAT 测试、经 UDP 到达的打洞回执）。
+// hbbs 定制改动集中在本目录：UDP 打洞（NAT 测试、经 UDP 到达的打洞回执）、按地域挑中转（relay.rs）。
 // 本模块是 rendezvous_server.rs 的子模块（该文件用 #[path] 挂载），可直接调用其私有方法；官方文件里只留几行调用，
 // 均带 `// DIY` 标记（grep DIY 可找全）。
-// hbbs customisations live in this directory: UDP hole punching (NAT test, punch receipts arriving over UDP).
+// hbbs customisations live in this directory: UDP hole punching (NAT test, punch receipts arriving over UDP) and
+// region-based relay selection (relay.rs).
 // This is a child module of rendezvous_server.rs (mounted there with #[path]), so it can call that file's private
 // methods; the official file only keeps a few calls, each marked `// DIY` (grep DIY finds them all).
 
 use super::*;
+
+mod relay;
+pub(super) use relay::pick_relay;
 
 impl RendezvousServer {
     /// 被控端经 UDP 发来的打洞回执：其来源地址就是被控端新 UDP 套接字的公网映射，经主控端已有的 TCP 连接转告

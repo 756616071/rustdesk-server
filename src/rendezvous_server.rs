@@ -115,10 +115,7 @@ fn max_message_kb(arg: &str) -> usize {
 // Store punch hole requests
 use once_cell::sync::Lazy;
 use tokio::sync::Mutex as TokioMutex; // differentiate if needed
-
-// DIY 定制改动集中在 src/diy；作为本文件的子模块，可调用这里的私有方法。
-// DIY customisations live in src/diy; as a child module of this file it can call the private methods here.
-#[path = "diy/mod.rs"]
+#[path = "diy/mod.rs"] // DIY 定制改动集中在 src/diy（本文件子模块）/ customisations live in src/diy (child module)
 mod diy;
 #[derive(Clone)]
 struct PunchReqEntry { tm: Instant, from_ip: String, to_ip: String, to_id: String }
@@ -1033,6 +1030,7 @@ impl RendezvousServer {
     }
 
     fn get_relay_server(&self, _pa: IpAddr, _pb: IpAddr) -> String {
+        if let Some(rs) = diy::pick_relay(&self.relay_servers, _pa, _pb) { return rs; } // DIY 按地域挑中转 / relay by region
         if self.relay_servers.is_empty() {
             return "".to_owned();
         } else if self.relay_servers.len() == 1 {
