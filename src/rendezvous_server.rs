@@ -115,6 +115,11 @@ fn max_message_kb(arg: &str) -> usize {
 // Store punch hole requests
 use once_cell::sync::Lazy;
 use tokio::sync::Mutex as TokioMutex; // differentiate if needed
+
+// DIY 定制改动集中在 src/diy；作为本文件的子模块，可调用这里的私有方法。
+// DIY customisations live in src/diy; as a child module of this file it can call the private methods here.
+#[path = "diy/mod.rs"]
+mod diy;
 #[derive(Clone)]
 struct PunchReqEntry { tm: Instant, from_ip: String, to_ip: String, to_id: String }
 static PUNCH_REQS: Lazy<TokioMutex<VecDeque<PunchReqEntry>>> = Lazy::new(|| TokioMutex::new(VecDeque::new()));
@@ -529,30 +534,10 @@ impl RendezvousServer {
                     // The supported client path sends PunchHoleRequest over TCP/WS.
                 }
                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
-                    // UDP 打洞回执：被控端从新 UDP 套接字发来，本服务据来源地址得知其公网 UDP 映射，再经主控端已有的
-                    // TCP 连接转告（不以 UDP 回发，不构成反射/放大）。仅接受与该 ID 注册地址同 IP 的来源，防止伪造。
-                    // UDP punch receipt: the controlled side sends it from a fresh UDP socket, so its source address is that
-                    // socket's public mapping, which is passed to the controller over the controller's existing TCP
-                    // connection (never sent back over UDP, so no reflection/amplification). Only accepted from the IP the
-                    // ID registered with, to stop forged receipts.
-                    let registered = match self.pm.get_in_memory(&phs.id).await {
-                        Some(peer) => Some(peer.read().await.socket_addr),
-                        None => None,
-                    };
-                    if registered.is_some_and(|reg| same_source_ip(reg, addr)) {
-                        allow_err!(self.handle_hole_sent(phs, addr, true).await);
-                    }
+                    allow_err!(self.diy_udp_hole_sent(phs, addr).await); // DIY UDP 打洞回执 / UDP punch receipt
                 }
                 Some(rendezvous_message::Union::TestNatRequest(_)) => {
-                    // UDP NAT 测试：回报来源端口，主控端以此作为 UDP 打洞端口。回复只含端口，不比请求大多少。
-                    // UDP NAT test: report the source port, which the controller uses as its UDP punch port. The reply only
-                    // carries the port and is barely larger than the request.
-                    let mut msg_out = RendezvousMessage::new();
-                    msg_out.set_test_nat_response(TestNatResponse {
-                        port: addr.port() as _,
-                        ..Default::default()
-                    });
-                    socket.send(&msg_out, addr).await?;
+                    socket.send(&diy::test_nat_response(addr), addr).await? // DIY UDP NAT 测试 / UDP NAT test
                 }
                 Some(rendezvous_message::Union::LocalAddr(la)) => {
                     // UDP LocalAddr is intentionally unsupported to avoid UDP reflection/amplification
@@ -661,7 +646,7 @@ impl RendezvousServer {
                     allow_err!(self.send_to_tcp_sync(msg_out, addr_b).await);
                 }
                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
-                    allow_err!(self.handle_hole_sent(phs, addr, false).await);
+                    allow_err!(self.handle_hole_sent(phs, addr, None, false).await); // DIY is_udp
                 }
                 Some(rendezvous_message::Union::LocalAddr(la)) => {
                     allow_err!(self.handle_local_addr(la, addr, None).await);
@@ -740,23 +725,19 @@ impl RendezvousServer {
         socket.send(&msg_out, socket_addr).await
     }
 
-    /// 被控端打洞回执：告知主控端被控端已就绪；is_udp 表示回执经 UDP 到达、addr 为其 UDP 公网映射。
-    /// 回复一律经主控端的 TCP 连接发送，该连接用后即移除，重复回执自然丢弃。
-    /// Punch receipt from the controlled side: tell the controller it is ready; is_udp means the receipt arrived over
-    /// UDP and addr is its public UDP mapping. The reply always goes over the controller's TCP connection, which is
-    /// removed once used, so duplicate receipts are dropped.
     #[inline]
-    async fn handle_hole_sent(
+    async fn handle_hole_sent<'a>(
         &mut self,
         phs: PunchHoleSent,
         addr: SocketAddr,
-        is_udp: bool,
+        socket: Option<&'a mut FramedSocket>,
+        is_udp: bool, // DIY 回执是否经 UDP 到达 / whether the receipt arrived over UDP
     ) -> ResultType<()> {
         // punch hole sent from B, tell A that B is ready to be connected
         let addr_a = AddrMangle::decode(&phs.socket_addr);
         log::debug!(
             "{} punch hole response to {:?} from {:?}",
-            if is_udp { "UDP" } else { "TCP" },
+            if socket.is_none() { "TCP" } else { "UDP" },
             &addr_a,
             &addr
         );
@@ -765,14 +746,18 @@ impl RendezvousServer {
             socket_addr: AddrMangle::encode(addr).into(),
             pk: self.get_pk(&phs.version, phs.id).await,
             relay_server: phs.relay_server.clone(),
-            is_udp,
+            is_udp, // DIY
             ..Default::default()
         };
         if let Ok(t) = phs.nat_type.enum_value() {
             p.set_nat_type(t);
         }
         msg_out.set_punch_hole_response(p);
-        self.send_to_tcp(msg_out, addr_a).await;
+        if let Some(socket) = socket {
+            socket.send(&msg_out, addr_a).await?;
+        } else {
+            self.send_to_tcp(msg_out, addr_a).await;
+        }
         Ok(())
     }
 
@@ -897,9 +882,7 @@ impl RendezvousServer {
                     socket_addr,
                     nat_type: ph.nat_type,
                     relay_server,
-                    // 转发主控端的 UDP 打洞端口；大于 0 时被控端改走 UDP 打洞。
-                    // Forward the controller's UDP punch port; when above 0 the controlled side punches over UDP.
-                    udp_port: ph.udp_port,
+                    udp_port: ph.udp_port, // DIY 转发主控端 UDP 打洞端口 / forward the controller's UDP punch port
                     ..Default::default()
                 });
             }
@@ -1529,23 +1512,9 @@ async fn create_tcp_listener(bind_addr: Option<IpAddr>, port: i32) -> ResultType
     Ok(s)
 }
 
-/// 两地址是否同一来源 IP（IPv4 映射地址按 IPv4 比较）。
-/// Whether two addresses share the source IP (IPv4-mapped addresses compared as IPv4).
-fn same_source_ip(a: SocketAddr, b: SocketAddr) -> bool {
-    try_into_v4(a).ip() == try_into_v4(b).ip()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn same_source_ip_ignores_port_and_v4_mapping() {
-        let reg: SocketAddr = "1.2.3.4:21116".parse().unwrap();
-        assert!(same_source_ip(reg, "1.2.3.4:5000".parse().unwrap()));
-        assert!(same_source_ip(reg, "[::ffff:1.2.3.4]:5000".parse().unwrap()));
-        assert!(!same_source_ip(reg, "1.2.3.5:21116".parse().unwrap()));
-    }
 
     #[test]
     fn max_message_kb_falls_back_to_default_and_is_capped() {
